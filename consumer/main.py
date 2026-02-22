@@ -18,9 +18,16 @@ class Settings(BaseSettings):
 settings = Settings()
 
 
+async def heavy_work(message: str):
+    await asyncio.sleep(1.5)
+    return message
+
+
 async def process_message(message: aio_pika.abc.AbstractIncomingMessage):
     async with message.process():
-        print(f" [x] Received {message.body.decode()}", flush=True)
+        body = message.body.decode()
+        await heavy_work(body)
+        print(f" [x] Received {body}", flush=True)
 
 
 async def consume():
