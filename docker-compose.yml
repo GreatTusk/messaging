@@ -25,7 +25,6 @@ services:
     restart: unless-stopped
     volumes:
       - ./producer:/code/producer
-      - ./shared:/code/shared
 
   consumer:
     build:

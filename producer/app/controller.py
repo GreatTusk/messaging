@@ -1,8 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
-from sqlmodel.ext.asyncio.session import AsyncSession
+import httpx
 
 from producer.app.service import publish_person_data
-from shared.database import get_session, ReportRecord
 from shared.models import PersonData, PersonReport, ReportStatus
 
 router = APIRouter()
@@ -12,22 +11,27 @@ router = APIRouter()
 async def request_report(
         person: PersonData,
         background_tasks: BackgroundTasks,
-        request: Request,
-        db: AsyncSession = Depends(get_session)
+        request: Request
 ):
-    # Check if already exists
-    existing = await db.get(ReportRecord, person.national_id)
-    if existing:
-        if existing.status == "completed":
-            return {"message": "Report already exists", "national_id": person.national_id}
-        return {"message": "Report is being processed", "national_id": person.national_id}
+    client: httpx.AsyncClient = request.app.state.http_client
 
-    # Create pending record
-    new_report = ReportRecord(national_id=person.national_id, status="pending")
-    db.add(new_report)
-    await db.commit()
+    # 1. Ask if consumer is ready
+    try:
+        ready_resp = await client.get("/health")
+        if ready_resp.status_code != 200 or not ready_resp.json().get("status"):
+            raise HTTPException(status_code=503, detail="Consumer is not ready")
+    except httpx.RequestError:
+        raise HTTPException(status_code=503, detail="Consumer service unavailable")
 
-    # Publish to RabbitMQ
+    # 2. Forward data to consumer (tell it to prepare)
+    # This also acts as a check if it already exists/pending in consumer
+    prepare_resp = await client.post("/reports", json=person.model_dump())
+    if prepare_resp.status_code == 409: # Conflict - already exists
+        return prepare_resp.json()
+    if prepare_resp.status_code != 200:
+        raise HTTPException(status_code=prepare_resp.status_code, detail=prepare_resp.text)
+
+    # 3. Publish to RabbitMQ
     background_tasks.add_task(
         publish_person_data,
         connection=request.app.state.rabbitmq_connection,
@@ -38,20 +42,14 @@ async def request_report(
 
 
 @router.get("/report/{national_id}", response_model=ReportStatus)
-async def get_report(national_id: str, db: AsyncSession = Depends(get_session)):
-    record = await db.get(ReportRecord, national_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Report not found")
-
-    report: PersonReport | None = None
-    if record.status == "completed":
-        report = PersonReport(
-            national_id=record.national_id,
-            name=record.name,
-            age=record.age,
-            cars=record.cars,
-            properties=record.properties,
-            debt=record.debt
-        )
-
-    return ReportStatus(national_id=national_id, status=record.status, report=report)
+async def get_report(national_id: str, request: Request):
+    client: httpx.AsyncClient = request.app.state.http_client
+    try:
+        resp = await client.get(f"/report/{national_id}")
+        if resp.status_code == 404:
+            raise HTTPException(status_code=404, detail="Report not found")
+        if resp.status_code != 200:
+            raise HTTPException(status_code=resp.status_code, detail=resp.text)
+        return ReportStatus(**resp.json())
+    except httpx.RequestError:
+        raise HTTPException(status_code=503, detail="Consumer service unavailable")

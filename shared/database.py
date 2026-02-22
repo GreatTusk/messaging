@@ -5,7 +5,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from shared.models import PersonDataBase
 
-DATABASE_URL = "sqlite+aiosqlite:///./shared/reports.db"
+DATABASE_URL = "sqlite+aiosqlite:///./database.db"
 
 engine = create_async_engine(DATABASE_URL)
 async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
